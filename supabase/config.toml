@@ -1,0 +1,4 @@
+project_id = "vuszqzgldbsscuxdfhdz"
+
+[functions.aqx-jobs-api]
+verify_jwt = false
