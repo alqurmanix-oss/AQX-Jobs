@@ -21,6 +21,7 @@ A job's location does not automatically mean every country can apply. Visa metad
 - Employer registration, verification submissions, job drafts and controlled publishing.
 - Employer application pipeline, interview scheduling and job offers.
 - Job listing reports and fraud/misleading-content reporting.
+- Public job search masks salary amount/currency/period whenever the employer sets `salary_visible=false`.
 - RLS-protected database access and private document storage.
 
 ## Security and trust
@@ -69,3 +70,10 @@ The production frontend, automated company-registry verification by jurisdiction
 - Added indexes for all remaining foreign-key columns in the `jobs` schema; a catalog verification query reports zero foreign keys without a leading index.
 - Removed two redundant standalone unique indexes while retaining their equivalent UNIQUE constraints. Verification confirms both uniqueness constraints remain active.
 - These additive and index-cleanup migrations are recorded in this branch under `supabase/migrations/`.
+
+
+## Security regression checks
+
+- `docs/SECURITY-REVIEW.md` records the latest live Jobs security review and its boundaries.
+- `supabase/tests/jobs_security_regression.sql` contains read-only catalog checks for RLS coverage, unconditional policies, foreign-key indexes, invoker-secure public views, salary masking, private Storage buckets and the application update guard.
+- The regression SQL was executed successfully against the connected AQX-Engine database on 2026-12-01.
