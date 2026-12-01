@@ -7,7 +7,7 @@ const ALLOWED_ORIGINS = new Set(["https://jobs.alqurmanix.com"]);
 const headersFor = (origin: string | null) => ({
   "Access-Control-Allow-Origin": origin && ALLOWED_ORIGINS.has(origin) ? origin : "https://jobs.alqurmanix.com",
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
-  "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
   "Access-Control-Max-Age": "86400",
   "Vary": "Origin",
 });
@@ -50,6 +50,8 @@ Deno.serve(async (req: Request) => {
   const path = requestedRoute
     ? (requestedRoute.startsWith("/") ? requestedRoute : `/${requestedRoute}`)
     : (url.pathname.replace(/^\/functions\/v1\/aqx-jobs-api/, "") || "/");
+  const segments = path.split("/").filter(Boolean);
+  const validUuid = (value: unknown) => typeof value === "string" && /^[0-9a-f-]{36}$/i.test(value);
 
   async function requireUser() {
     if (!authorization?.startsWith("Bearer ")) return { user: null, error: "Authentication required." };
@@ -76,6 +78,12 @@ Deno.serve(async (req: Request) => {
       const { data, error } = await db.from("job_categories").select("id,slug,name,description,parent_id,sort_order").eq("is_active", true).order("sort_order");
       if (error) return json({ error: "Could not load job categories." }, 500, origin);
       return json({ data }, 200, origin);
+    }
+
+    if (req.method === "GET" && path === "/countries") {
+      const { data, error } = await db.from("countries").select("country_code").eq("is_active", true).order("country_code");
+      if (error) return json({ error: "Could not load country list." }, 500, origin);
+      return json({ data: data ?? [], count: data?.length ?? 0 }, 200, origin);
     }
 
     if (req.method === "GET" && path === "/jobs/search") {
@@ -267,6 +275,219 @@ Deno.serve(async (req: Request) => {
       }).select("id,title,storage_path,mime_type,file_size_bytes,is_primary,created_at").single();
       if (error) return json({ error: "Could not register resume." }, 400, origin);
       return json({ data }, 201, origin);
+    }
+
+
+    if (req.method === "GET" && path === "/candidate/applications") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data: candidate } = await db.from("candidate_profiles").select("id").eq("user_id", user.id).maybeSingle();
+      if (!candidate) return json({ data: [] }, 200, origin);
+      const { data, error } = await db.from("job_applications")
+        .select("id,job_id,resume_id,cover_letter,status,applied_at,updated_at,job_posts(id,title,city,country_code,employment_type,work_mode)")
+        .eq("candidate_id", candidate.id).order("applied_at", { ascending: false });
+      if (error) return json({ error: "Could not load your applications." }, 500, origin);
+      return json({ data: data ?? [] }, 200, origin);
+    }
+
+    if (req.method === "GET" && path === "/employer/applications") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const employerId = url.searchParams.get("employer_id");
+      if (!validUuid(employerId)) return json({ error: "A valid employer_id is required." }, 400, origin);
+      const { data: posts, error: postsError } = await db.from("job_posts").select("id").eq("employer_id", employerId);
+      if (postsError) return json({ error: "Could not load employer jobs." }, 500, origin);
+      const jobIds = (posts ?? []).map((p: {id:string}) => p.id);
+      if (!jobIds.length) return json({ data: [] }, 200, origin);
+      const { data, error } = await db.from("job_applications")
+        .select("id,job_id,candidate_id,resume_id,cover_letter,status,applied_at,updated_at")
+        .in("job_id", jobIds).order("applied_at", { ascending: false });
+      if (error) return json({ error: "Could not load applications." }, 500, origin);
+      return json({ data: data ?? [] }, 200, origin);
+    }
+
+    if (req.method === "PATCH" && segments[0] === "applications" && validUuid(segments[1]) && segments[2] === "status") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const body = await req.json();
+      const allowedStatuses = ["viewed","shortlisted","interview","offer","hired","rejected"];
+      if (!allowedStatuses.includes(body.status)) return json({ error: "Invalid employer application status." }, 400, origin);
+      const payload: Record<string, unknown> = { status: body.status, updated_at: new Date().toISOString() };
+      if (typeof body.employer_notes === "string") payload.employer_notes = body.employer_notes.trim().slice(0, 3000);
+      const { data, error } = await db.from("job_applications").update(payload).eq("id", segments[1])
+        .select("id,job_id,status,employer_notes,updated_at").single();
+      if (error) return json({ error: "Could not update application. Confirm employer access." }, 403, origin);
+      return json({ data }, 200, origin);
+    }
+
+    if (req.method === "POST" && segments[0] === "applications" && validUuid(segments[1]) && segments[2] === "withdraw") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data, error } = await db.from("job_applications").update({ status: "withdrawn", updated_at: new Date().toISOString() })
+        .eq("id", segments[1]).select("id,status,updated_at").single();
+      if (error) return json({ error: "Could not withdraw this application." }, 403, origin);
+      return json({ data }, 200, origin);
+    }
+
+    if (req.method === "GET" && path === "/candidate/skills") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data: candidate } = await db.from("candidate_profiles").select("id").eq("user_id", user.id).maybeSingle();
+      if (!candidate) return json({ data: [] }, 200, origin);
+      const { data, error } = await db.from("candidate_skills").select("id,skill_name,proficiency,years_experience,created_at").eq("candidate_id", candidate.id).order("skill_name");
+      if (error) return json({ error: "Could not load candidate skills." }, 500, origin);
+      return json({ data: data ?? [] }, 200, origin);
+    }
+
+    if (req.method === "POST" && path === "/candidate/skills") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const body = await req.json();
+      const skillName = cleanText(body.skill_name, 100);
+      if (!skillName) return json({ error: "skill_name is required." }, 400, origin);
+      const { data: candidate } = await db.from("candidate_profiles").select("id").eq("user_id", user.id).maybeSingle();
+      if (!candidate) return json({ error: "Create your candidate profile first." }, 409, origin);
+      const { data, error } = await db.from("candidate_skills").upsert({
+        candidate_id: candidate.id, skill_name: skillName,
+        proficiency: ["beginner","intermediate","advanced","expert"].includes(body.proficiency) ? body.proficiency : null,
+        years_experience: Number.isFinite(Number(body.years_experience)) ? Math.max(0, Math.min(60, Number(body.years_experience))) : null,
+      }, { onConflict: "candidate_id,skill_name" }).select("id,skill_name,proficiency,years_experience").single();
+      if (error) return json({ error: "Could not save skill." }, 400, origin);
+      return json({ data }, 200, origin);
+    }
+
+    if (req.method === "GET" && path === "/candidate/work-authorizations") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data: candidate } = await db.from("candidate_profiles").select("id").eq("user_id", user.id).maybeSingle();
+      if (!candidate) return json({ data: [] }, 200, origin);
+      const { data, error } = await db.from("candidate_work_authorizations").select("id,country_code,authorization_status,willing_to_relocate,remote_work_eligible,permit_expiry,visibility").eq("candidate_id", candidate.id).order("country_code");
+      if (error) return json({ error: "Could not load work authorizations." }, 500, origin);
+      return json({ data: data ?? [] }, 200, origin);
+    }
+
+    if (req.method === "POST" && path === "/candidate/work-authorizations") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const body = await req.json();
+      const countryCode = validCountry(typeof body.country_code === "string" ? body.country_code.toUpperCase() : null);
+      const statuses = ["authorized","needs_sponsorship","not_authorized","unknown"];
+      if (!countryCode || !statuses.includes(body.authorization_status)) return json({ error: "Valid country_code and authorization_status are required." }, 400, origin);
+      const { data: candidate } = await db.from("candidate_profiles").select("id").eq("user_id", user.id).maybeSingle();
+      if (!candidate) return json({ error: "Create your candidate profile first." }, 409, origin);
+      const { data, error } = await db.from("candidate_work_authorizations").upsert({
+        candidate_id: candidate.id, country_code, authorization_status: body.authorization_status,
+        willing_to_relocate: Boolean(body.willing_to_relocate), remote_work_eligible: Boolean(body.remote_work_eligible),
+        permit_expiry: cleanText(body.permit_expiry, 10), visibility: body.visibility === "employers" ? "employers" : "private",
+      }, { onConflict: "candidate_id,country_code" }).select("id,country_code,authorization_status,willing_to_relocate,remote_work_eligible,permit_expiry,visibility").single();
+      if (error) return json({ error: "Could not save work authorization." }, 400, origin);
+      return json({ data }, 200, origin);
+    }
+
+    if (req.method === "GET" && path === "/saved-jobs") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data, error } = await db.from("saved_jobs").select("job_id,created_at,job_posts(id,title,city,country_code,employment_type,work_mode,published_at)").eq("user_id", user.id).order("created_at", { ascending: false });
+      if (error) return json({ error: "Could not load saved jobs." }, 500, origin);
+      return json({ data: data ?? [] }, 200, origin);
+    }
+
+    if (req.method === "POST" && path === "/saved-jobs") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const body = await req.json();
+      if (!validUuid(body.job_id)) return json({ error: "A valid job_id is required." }, 400, origin);
+      const { data, error } = await db.from("saved_jobs").upsert({ user_id: user.id, job_id: body.job_id }, { onConflict: "user_id,job_id" }).select("job_id,created_at").single();
+      if (error) return json({ error: "Could not save job." }, 400, origin);
+      return json({ data }, 201, origin);
+    }
+
+    if (req.method === "DELETE" && segments[0] === "saved-jobs" && validUuid(segments[1])) {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { error } = await db.from("saved_jobs").delete().eq("user_id", user.id).eq("job_id", segments[1]);
+      if (error) return json({ error: "Could not remove saved job." }, 400, origin);
+      return json({ success: true }, 200, origin);
+    }
+
+    if (req.method === "GET" && path === "/job-alerts") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data, error } = await db.from("job_alerts").select("id,keywords,category_id,country_code,employment_type,work_mode,is_active,created_at").eq("user_id", user.id).order("created_at", { ascending: false });
+      if (error) return json({ error: "Could not load job alerts." }, 500, origin);
+      return json({ data: data ?? [] }, 200, origin);
+    }
+
+    if (req.method === "POST" && path === "/job-alerts") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const body = await req.json();
+      const countryCode = body.country_code ? validCountry(String(body.country_code).toUpperCase()) : null;
+      if (body.country_code && !countryCode) return json({ error: "Invalid country code." }, 400, origin);
+      const { data, error } = await db.from("job_alerts").insert({
+        user_id: user.id, keywords: cleanText(body.keywords, 180), category_id: cleanText(body.category_id, 36),
+        country_code: countryCode, employment_type: cleanText(body.employment_type, 40),
+        work_mode: cleanText(body.work_mode, 40), is_active: body.is_active !== false,
+      }).select("id,keywords,category_id,country_code,employment_type,work_mode,is_active,created_at").single();
+      if (error) return json({ error: "Could not create job alert." }, 400, origin);
+      return json({ data }, 201, origin);
+    }
+
+    if (req.method === "POST" && path === "/interviews") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const body = await req.json();
+      const applicationId = cleanText(body.application_id, 36);
+      const scheduledAt = cleanText(body.scheduled_at, 40);
+      if (!validUuid(applicationId) || !scheduledAt || !Number.isFinite(Date.parse(scheduledAt))) return json({ error: "Valid application_id and scheduled_at are required." }, 400, origin);
+      const type = ["online","phone","onsite"].includes(body.interview_type) ? body.interview_type : "online";
+      const duration = Math.max(10, Math.min(480, Number(body.duration_minutes) || 30));
+      const { data, error } = await db.from("interviews").insert({
+        application_id: applicationId, scheduled_at: new Date(scheduledAt).toISOString(), duration_minutes: duration,
+        interview_type: type, meeting_url: cleanText(body.meeting_url, 500), location: cleanText(body.location, 300),
+        created_by: user.id, status: "scheduled",
+      }).select("id,application_id,scheduled_at,duration_minutes,interview_type,meeting_url,location,status").single();
+      if (error) return json({ error: "Could not schedule interview. Confirm recruiter access to the application." }, 403, origin);
+      return json({ data }, 201, origin);
+    }
+
+    if (req.method === "GET" && path === "/interviews") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data, error } = await db.from("interviews").select("id,application_id,scheduled_at,duration_minutes,interview_type,meeting_url,location,status,created_at").order("scheduled_at", { ascending: true });
+      if (error) return json({ error: "Could not load interviews." }, 500, origin);
+      return json({ data: data ?? [] }, 200, origin);
+    }
+
+    if (req.method === "POST" && path === "/job-offers") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const body = await req.json();
+      const applicationId = cleanText(body.application_id, 36);
+      const title = cleanText(body.title, 180);
+      if (!validUuid(applicationId) || !title) return json({ error: "Valid application_id and title are required." }, 400, origin);
+      const amount = body.salary_amount == null ? null : Number(body.salary_amount);
+      if (amount !== null && (!Number.isFinite(amount) || amount < 0)) return json({ error: "Invalid salary amount." }, 400, origin);
+      const { data, error } = await db.from("job_offers").insert({
+        application_id: applicationId, offered_by: user.id, title, salary_amount: amount,
+        salary_currency: cleanText(body.salary_currency, 3)?.toUpperCase(), start_date: cleanText(body.start_date, 10),
+        expires_at: cleanText(body.expires_at, 40),
+        terms: body.terms && typeof body.terms === "object" && !Array.isArray(body.terms) ? body.terms : {},
+        status: "sent",
+      }).select("id,application_id,title,salary_amount,salary_currency,start_date,expires_at,terms,status,created_at").single();
+      if (error) return json({ error: "Could not create job offer. Confirm recruiter access and that no offer already exists." }, 403, origin);
+      return json({ data }, 201, origin);
+    }
+
+    if (req.method === "PATCH" && segments[0] === "job-offers" && validUuid(segments[1]) && segments[2] === "respond") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const body = await req.json();
+      if (!["accepted","declined"].includes(body.status)) return json({ error: "Offer response must be accepted or declined." }, 400, origin);
+      const { data, error } = await db.from("job_offers").update({ status: body.status, responded_at: new Date().toISOString() })
+        .eq("id", segments[1]).select("id,status,responded_at").single();
+      if (error) return json({ error: "Could not respond to this offer." }, 403, origin);
+      return json({ data }, 200, origin);
     }
 
     if (req.method === "POST" && path === "/applications") {
