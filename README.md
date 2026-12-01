@@ -39,18 +39,18 @@ A job's location does not automatically mean every country can apply. Visa metad
 
 ## Repository structure
 
-- `supabase/functions/aqx-jobs-api/index.ts` — deployed Edge Function source (currently v7).
+- `supabase/functions/aqx-jobs-api/index.ts` — deployed Edge Function source (currently v8).
 - `supabase/config.toml` — function gateway configuration.
 - `docs/API.md` — route reference and examples.
 - `.github/workflows/backend-check.yml` — Deno type-check on pull requests and work branches.
 
 ## Database baseline
 
-Live AQX-Engine verification at the time this branch was prepared reported 23 Jobs tables, 42 Jobs RLS policies, 53 Jobs indexes, 249 country entries, 17 active job categories and two private Storage buckets. These figures describe the connected live database, not a portable schema migration set.
+Live AQX-Engine verification at the time this branch was prepared reported 23 Jobs tables, 42 Jobs RLS policies, 70 Jobs indexes, 249 country entries, 17 active job categories and two private Storage buckets. These figures describe the connected live database, not a portable schema migration set.
 
 ## Deployment and remaining validation
 
-The deployed Edge Function is active in AQX-Engine. Public health, country, category and local/global search endpoints have been smoke-tested. Protected workflows still require end-to-end tests using real AQX user sessions.
+The deployed Edge Function is active in AQX-Engine (v8). The Deno type-check passes on the work branch. The v8 deployment includes the corrected country-code field mappings for job creation and candidate work-authorization writes. Public health, country, category and local/global search endpoints were smoke-tested before this v8 deployment; post-deployment endpoint smoke tests and protected workflows still require validation using real AQX user sessions.
 
 The production frontend, automated company-registry verification by jurisdiction, and a complete versioned database migration baseline are separate deliverables. They are not claimed as complete by this backend repository branch.
 
@@ -62,3 +62,10 @@ The production frontend, automated company-registry verification by jurisdiction
 - prevents candidates from changing application content or identity fields when withdrawing;
 - limits recruiter updates to the hiring pipeline and employer notes;
 - rejects application updates by unrelated users at the database trigger boundary.
+
+
+## Additional database performance hardening
+
+- Added indexes for all remaining foreign-key columns in the `jobs` schema; a catalog verification query reports zero foreign keys without a leading index.
+- Removed two redundant standalone unique indexes while retaining their equivalent UNIQUE constraints. Verification confirms both uniqueness constraints remain active.
+- These additive and index-cleanup migrations are recorded in this branch under `supabase/migrations/`.
