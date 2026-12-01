@@ -53,3 +53,12 @@ Live AQX-Engine verification at the time this branch was prepared reported 23 Jo
 The deployed Edge Function is active in AQX-Engine. Public health, country, category and local/global search endpoints have been smoke-tested. Protected workflows still require end-to-end tests using real AQX user sessions.
 
 The production frontend, automated company-registry verification by jurisdiction, and a complete versioned database migration baseline are separate deliverables. They are not claimed as complete by this backend repository branch.
+
+
+## Versioned hardening patch
+
+`supabase/migrations/20261201140000_jobs_application_security_hardening.sql` records the live database hardening that:
+- verifies an attached resume belongs to the candidate submitting the application;
+- prevents candidates from changing application content or identity fields when withdrawing;
+- limits recruiter updates to the hiring pipeline and employer notes;
+- rejects application updates by unrelated users at the database trigger boundary.
