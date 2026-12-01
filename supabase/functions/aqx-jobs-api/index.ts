@@ -197,7 +197,7 @@ Deno.serve(async (req: Request) => {
         requirements: cleanText(body.requirements, 6000), benefits: cleanText(body.benefits, 4000),
         employment_type: cleanText(body.employment_type, 40) ?? "full_time",
         work_mode: cleanText(body.work_mode, 40) ?? "onsite",
-        experience_level: cleanText(body.experience_level, 40), country_code, city: cleanText(body.city, 120),
+        experience_level: cleanText(body.experience_level, 40), country_code: countryCode, city: cleanText(body.city, 120),
         salary_min: Number.isFinite(Number(body.salary_min)) ? Number(body.salary_min) : null,
         salary_max: Number.isFinite(Number(body.salary_max)) ? Number(body.salary_max) : null,
         salary_currency: cleanText(body.salary_currency, 3)?.toUpperCase() ?? null,
@@ -376,7 +376,7 @@ Deno.serve(async (req: Request) => {
       const { data: candidate } = await db.from("candidate_profiles").select("id").eq("user_id", user.id).maybeSingle();
       if (!candidate) return json({ error: "Create your candidate profile first." }, 409, origin);
       const { data, error } = await db.from("candidate_work_authorizations").upsert({
-        candidate_id: candidate.id, country_code, authorization_status: body.authorization_status,
+        candidate_id: candidate.id, country_code: countryCode, authorization_status: body.authorization_status,
         willing_to_relocate: Boolean(body.willing_to_relocate), remote_work_eligible: Boolean(body.remote_work_eligible),
         permit_expiry: cleanText(body.permit_expiry, 10), visibility: body.visibility === "employers" ? "employers" : "private",
       }, { onConflict: "candidate_id,country_code" }).select("id,country_code,authorization_status,willing_to_relocate,remote_work_eligible,permit_expiry,visibility").single();
