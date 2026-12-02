@@ -127,6 +127,28 @@ Deno.serve(async (req: Request) => {
       return json({ data }, 200, origin);
     }
 
+    if (req.method === "PATCH" && segments[0] === "employers" && validUuid(segments[1])) {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const employerId = segments[1];
+      const { data: ownerAccess } = await db.from("employers").select("id").eq("id", employerId).eq("owner_user_id", user.id).maybeSingle();
+      const { data: memberAccess } = await db.from("employer_members").select("member_role").eq("employer_id", employerId).eq("user_id", user.id).maybeSingle();
+      if (!ownerAccess && !memberAccess) return json({ error: "You do not have permission to update this employer profile." }, 403, origin);
+      const body = await req.json();
+      const legalName = cleanText(body.legal_name, 200);
+      const displayName = cleanText(body.display_name, 160);
+      const countryCode = validCountry(typeof body.country_code === "string" ? body.country_code.toUpperCase() : null);
+      if (!legalName || !displayName || !countryCode) return json({ error: "legal_name, display_name and a valid ISO country code are required." }, 400, origin);
+      const { data, error } = await db.from("employers").update({
+        legal_name: legalName, display_name: displayName, country_code: countryCode,
+        city: cleanText(body.city, 120), industry: cleanText(body.industry, 120),
+        description: cleanText(body.description, 3000), website_url: cleanText(body.website_url, 500),
+        updated_at: new Date().toISOString(),
+      }).eq("id", employerId).select("id,legal_name,display_name,country_code,city,industry,description,website_url,verification_status,updated_at").single();
+      if (error) return json({ error: "Could not update employer profile." }, 400, origin);
+      return json({ data }, 200, origin);
+    }
+
     if (req.method === "GET" && path === "/employers/me") {
       const { user, error: authError } = await requireUser();
       if (!user) return json({ error: authError }, 401, origin);
