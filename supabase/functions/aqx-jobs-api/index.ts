@@ -592,6 +592,16 @@ Deno.serve(async (req: Request) => {
       return json({ data: data ?? [] }, 200, origin);
     }
 
+    if (req.method === "GET" && path === "/job-offers") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data, error } = await db.from("job_offers")
+        .select("id,application_id,title,salary_amount,salary_currency,start_date,expires_at,terms,status,responded_at,created_at,job_applications(job_id,candidate_id,job_posts(title,city,country_code))")
+        .order("created_at", { ascending: false });
+      if (error) return json({ error: "Could not load job offers." }, 500, origin);
+      return json({ data: data ?? [] }, 200, origin);
+    }
+
     if (req.method === "POST" && path === "/job-offers") {
       const { user, error: authError } = await requireUser();
       if (!user) return json({ error: authError }, 401, origin);
