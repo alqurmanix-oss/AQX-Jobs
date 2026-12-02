@@ -315,6 +315,37 @@ Deno.serve(async (req: Request) => {
       return json({ data }, 201, origin);
     }
 
+    if (req.method === "PATCH" && /^\/jobs\/[0-9a-f-]{36}$/i.test(path)) {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const jobId = path.split("/")[2];
+      const { data: job } = await db.from("job_posts").select("id,employer_id,status").eq("id", jobId).maybeSingle();
+      if (!job) return json({ error: "Job not found." }, 404, origin);
+      const role = await employerRole(job.employer_id, user.id);
+      if (!canRecruit(role)) return json({ error: "Your employer role does not allow editing this job." }, 403, origin);
+      const body = await req.json();
+      const payload: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      if (typeof body.title === "string") payload.title = cleanText(body.title, 180);
+      if (typeof body.description === "string") payload.description = cleanText(body.description, 12000);
+      if (typeof body.requirements === "string") payload.requirements = cleanText(body.requirements, 6000);
+      if (typeof body.responsibilities === "string") payload.responsibilities = cleanText(body.responsibilities, 6000);
+      if (typeof body.benefits === "string") payload.benefits = cleanText(body.benefits, 4000);
+      if (typeof body.city === "string") payload.city = cleanText(body.city, 120);
+      if (typeof body.country_code === "string") {
+        const countryCode = validCountry(body.country_code.toUpperCase());
+        if (!countryCode) return json({ error: "Invalid country code." }, 400, origin);
+        payload.country_code = countryCode;
+      }
+      if (body.status !== undefined) {
+        if (!["draft", "paused", "closed"].includes(body.status)) return json({ error: "Only draft, paused or closed status can be set here. Publishing uses the verification-gated publish action." }, 400, origin);
+        if (job.status === "published" && body.status === "draft") return json({ error: "A published job cannot be reverted to draft." }, 409, origin);
+        payload.status = body.status;
+      }
+      const { data, error } = await db.from("job_posts").update(payload).eq("id", jobId).select("id,title,status,updated_at").single();
+      if (error) return json({ error: "Could not update this job." }, 400, origin);
+      return json({ data }, 200, origin);
+    }
+
     if (req.method === "POST" && /^\/jobs\/[0-9a-f-]{36}\/publish$/i.test(path)) {
       const { user, error: authError } = await requireUser();
       if (!user) return json({ error: authError }, 401, origin);
