@@ -119,6 +119,64 @@ Deno.serve(async (req: Request) => {
       return json({ data: { ...job, visa_details: visaDetails ?? null } }, 200, origin);
     }
 
+    if (req.method === "GET" && path === "/candidate/profile") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data, error } = await db.from("candidate_profiles").select("*").eq("user_id", user.id).maybeSingle();
+      if (error) return json({ error: "Could not load candidate profile." }, 500, origin);
+      return json({ data }, 200, origin);
+    }
+
+    if (req.method === "PATCH" && segments[0] === "employers" && validUuid(segments[1])) {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const employerId = segments[1];
+      const { data: ownerAccess } = await db.from("employers").select("id").eq("id", employerId).eq("owner_user_id", user.id).maybeSingle();
+      const { data: memberAccess } = await db.from("employer_members").select("member_role").eq("employer_id", employerId).eq("user_id", user.id).maybeSingle();
+      if (!ownerAccess && !memberAccess) return json({ error: "You do not have permission to update this employer profile." }, 403, origin);
+      const body = await req.json();
+      const legalName = cleanText(body.legal_name, 200);
+      const displayName = cleanText(body.display_name, 160);
+      const countryCode = validCountry(typeof body.country_code === "string" ? body.country_code.toUpperCase() : null);
+      if (!legalName || !displayName || !countryCode) return json({ error: "legal_name, display_name and a valid ISO country code are required." }, 400, origin);
+      const { data, error } = await db.from("employers").update({
+        legal_name: legalName, display_name: displayName, country_code: countryCode,
+        city: cleanText(body.city, 120), industry: cleanText(body.industry, 120),
+        description: cleanText(body.description, 3000), website_url: cleanText(body.website_url, 500),
+        updated_at: new Date().toISOString(),
+      }).eq("id", employerId).select("id,legal_name,display_name,country_code,city,industry,description,website_url,verification_status,updated_at").single();
+      if (error) return json({ error: "Could not update employer profile." }, 400, origin);
+      return json({ data }, 200, origin);
+    }
+
+    if (req.method === "GET" && path === "/employers/me") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data: memberships, error: memberError } = await db.from("employer_members").select("employer_id,member_role").eq("user_id", user.id);
+      if (memberError) return json({ error: "Could not load employer memberships." }, 500, origin);
+      const ids = [...new Set([...(memberships ?? []).map((m: {employer_id:string}) => m.employer_id)])];
+      const { data: owned, error: ownedError } = await db.from("employers").select("id,legal_name,display_name,description,website_url,industry,company_size,country_code,city,verification_status,created_at,updated_at").eq("owner_user_id", user.id);
+      if (ownedError) return json({ error: "Could not load employer profiles." }, 500, origin);
+      const allIds = [...new Set([...ids, ...(owned ?? []).map((e: {id:string}) => e.id)])];
+      if (!allIds.length) return json({ data: [] }, 200, origin);
+      const { data, error } = await db.from("employers").select("id,legal_name,display_name,description,website_url,industry,company_size,country_code,city,verification_status,created_at,updated_at").in("id", allIds).order("created_at", { ascending: false });
+      if (error) return json({ error: "Could not load employer profiles." }, 500, origin);
+      return json({ data: data ?? [] }, 200, origin);
+    }
+
+    if (req.method === "GET" && path === "/employer/jobs") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const employerId = url.searchParams.get("employer_id");
+      if (!validUuid(employerId)) return json({ error: "A valid employer_id is required." }, 400, origin);
+      const { data: employer } = await db.from("employers").select("id").eq("id", employerId).eq("owner_user_id", user.id).maybeSingle();
+      const { data: membership } = await db.from("employer_members").select("member_role").eq("employer_id", employerId).eq("user_id", user.id).maybeSingle();
+      if (!employer && !membership) return json({ error: "You do not have access to this employer profile." }, 403, origin);
+      const { data, error } = await db.from("job_posts").select("id,title,status,country_code,city,employment_type,work_mode,openings,published_at,created_at,updated_at").eq("employer_id", employerId).order("created_at", { ascending: false });
+      if (error) return json({ error: "Could not load employer jobs." }, 500, origin);
+      return json({ data: data ?? [] }, 200, origin);
+    }
+
     if (req.method === "POST" && path === "/employers") {
       const { user, error: authError } = await requireUser();
       if (!user) return json({ error: authError }, 401, origin);
@@ -190,6 +248,9 @@ Deno.serve(async (req: Request) => {
       const description = cleanText(body.description, 12000);
       const employerId = cleanText(body.employer_id, 36);
       if (!title || !description || !employerId) return json({ error: "employer_id, title and description are required." }, 400, origin);
+      const { data: ownerAccess } = await db.from("employers").select("id").eq("id", employerId).eq("owner_user_id", user.id).maybeSingle();
+      const { data: memberAccess } = await db.from("employer_members").select("member_role").eq("employer_id", employerId).eq("user_id", user.id).maybeSingle();
+      if (!ownerAccess && !memberAccess) return json({ error: "You do not have permission to create jobs for this employer." }, 403, origin);
       const countryCode = validCountry(typeof body.country_code === "string" ? body.country_code.toUpperCase() : null);
       const { data, error } = await db.from("job_posts").insert({
         employer_id: employerId, created_by: user.id, category_id: body.category_id ?? null,
@@ -235,6 +296,10 @@ Deno.serve(async (req: Request) => {
       if (!user) return json({ error: authError }, 401, origin);
       const jobId = path.split("/")[2];
       const { data: job, error: jobError } = await db.from("job_posts").select("id,employer_id,title,description,country_code").eq("id", jobId).maybeSingle();
+      if (!job) return json({ error: "Job not found or access denied." }, 404, origin);
+      const { data: ownerAccess } = await db.from("employers").select("id").eq("id", job.employer_id).eq("owner_user_id", user.id).maybeSingle();
+      const { data: memberAccess } = await db.from("employer_members").select("member_role").eq("employer_id", job.employer_id).eq("user_id", user.id).maybeSingle();
+      if (!ownerAccess && !memberAccess) return json({ error: "You do not have permission to publish jobs for this employer." }, 403, origin);
       if (jobError || !job) return json({ error: "Job not found or access denied." }, 404, origin);
       const { data: employer } = await db.from("employers").select("verification_status").eq("id", job.employer_id).maybeSingle();
       if (employer?.verification_status !== "verified") return json({ error: "Employer verification is required before publishing jobs." }, 403, origin);
@@ -242,6 +307,43 @@ Deno.serve(async (req: Request) => {
       const { data, error } = await db.from("job_posts").update({ status: "published", published_at: new Date().toISOString() }).eq("id", jobId).select("id,title,status,published_at").single();
       if (error) return json({ error: "Could not publish job." }, 400, origin);
       return json({ data }, 200, origin);
+    }
+
+    if (req.method === "GET" && path === "/resumes") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data: candidate } = await db.from("candidate_profiles").select("id").eq("user_id", user.id).maybeSingle();
+      if (!candidate) return json({ data: [] }, 200, origin);
+      const { data, error } = await db.from("resumes").select("id,title,storage_path,mime_type,file_size_bytes,is_primary,created_at").eq("candidate_id", candidate.id).order("created_at", { ascending: false });
+      if (error) return json({ error: "Could not load resumes." }, 500, origin);
+      const rows = await Promise.all((data ?? []).map(async (item: Record<string, unknown>) => {
+        const { data: signed } = await supabase.storage.from("aqx-jobs-resumes").createSignedUrl(String(item.storage_path), 60);
+        return { ...item, signed_url: signed?.signedUrl ?? null };
+      }));
+      return json({ data: rows }, 200, origin);
+    }
+
+    if (req.method === "POST" && path === "/resumes/upload") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data: candidate } = await db.from("candidate_profiles").select("id").eq("user_id", user.id).maybeSingle();
+      if (!candidate) return json({ error: "Create your candidate profile before uploading a resume." }, 409, origin);
+      const form = await req.formData();
+      const file = form.get("file");
+      if (!(file instanceof File)) return json({ error: "A resume file is required." }, 400, origin);
+      if (file.size < 1 || file.size > 10 * 1024 * 1024) return json({ error: "Resume files must be between 1 byte and 10 MiB." }, 400, origin);
+      const allowedTypes = ["application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"];
+      if (!allowedTypes.includes(file.type)) return json({ error: "Only PDF, DOC and DOCX files are accepted." }, 400, origin);
+      const safeName = file.name.normalize("NFKC").replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100) || "resume";
+      const storagePath = candidate.id + "/" + user.id + "/" + crypto.randomUUID() + "-" + safeName;
+      const { error: uploadError } = await supabase.storage.from("aqx-jobs-resumes").upload(storagePath, file, { contentType: file.type, upsert: false });
+      if (uploadError) return json({ error: "Could not upload the resume to private storage." }, 400, origin);
+      const { data, error } = await db.from("resumes").insert({ candidate_id: candidate.id, title: cleanText(String(form.get("title") ?? ""), 160) ?? safeName, storage_path: storagePath, mime_type: file.type, file_size_bytes: file.size, is_primary: form.get("is_primary") === "true" }).select("id,title,mime_type,file_size_bytes,is_primary,created_at").single();
+      if (error) {
+        await supabase.storage.from("aqx-jobs-resumes").remove([storagePath]);
+        return json({ error: "The file uploaded but its resume record could not be saved." }, 400, origin);
+      }
+      return json({ data }, 201, origin);
     }
 
     if (req.method === "POST" && path === "/resumes") {
@@ -295,6 +397,9 @@ Deno.serve(async (req: Request) => {
       if (!user) return json({ error: authError }, 401, origin);
       const employerId = url.searchParams.get("employer_id");
       if (!validUuid(employerId)) return json({ error: "A valid employer_id is required." }, 400, origin);
+      const { data: employer } = await db.from("employers").select("id").eq("id", employerId).eq("owner_user_id", user.id).maybeSingle();
+      const { data: membership } = await db.from("employer_members").select("member_role").eq("employer_id", employerId).eq("user_id", user.id).maybeSingle();
+      if (!employer && !membership) return json({ error: "You do not have access to this employer profile." }, 403, origin);
       const { data: posts, error: postsError } = await db.from("job_posts").select("id").eq("employer_id", employerId);
       if (postsError) return json({ error: "Could not load employer jobs." }, 500, origin);
       const jobIds = (posts ?? []).map((p: {id:string}) => p.id);
@@ -312,6 +417,13 @@ Deno.serve(async (req: Request) => {
       const body = await req.json();
       const allowedStatuses = ["viewed","shortlisted","interview","offer","hired","rejected"];
       if (!allowedStatuses.includes(body.status)) return json({ error: "Invalid employer application status." }, 400, origin);
+      const { data: application } = await db.from("job_applications").select("job_id").eq("id", segments[1]).maybeSingle();
+      if (!application) return json({ error: "Application not found." }, 404, origin);
+      const { data: job } = await db.from("job_posts").select("employer_id").eq("id", application.job_id).maybeSingle();
+      if (!job) return json({ error: "Job not found." }, 404, origin);
+      const { data: ownerAccess } = await db.from("employers").select("id").eq("id", job.employer_id).eq("owner_user_id", user.id).maybeSingle();
+      const { data: memberAccess } = await db.from("employer_members").select("member_role").eq("employer_id", job.employer_id).eq("user_id", user.id).maybeSingle();
+      if (!ownerAccess && !memberAccess) return json({ error: "You do not have permission to update this application." }, 403, origin);
       const payload: Record<string, unknown> = { status: body.status, updated_at: new Date().toISOString() };
       if (typeof body.employer_notes === "string") payload.employer_notes = body.employer_notes.trim().slice(0, 3000);
       const { data, error } = await db.from("job_applications").update(payload).eq("id", segments[1])
