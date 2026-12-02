@@ -212,6 +212,10 @@ Deno.serve(async (req: Request) => {
         employment_types: Array.isArray(body.employment_types) ? body.employment_types.filter((v: unknown) => typeof v === "string").slice(0, 8) : [],
         work_modes: Array.isArray(body.work_modes) ? body.work_modes.filter((v: unknown) => typeof v === "string").slice(0, 8) : [],
         experience_years: Number.isFinite(Number(body.experience_years)) ? Math.max(0, Math.min(60, Number(body.experience_years))) : null,
+        visibility: body.visibility === "employers" ? "employers" : "private",
+        desired_salary_min: body.desired_salary_min === "" || body.desired_salary_min == null ? null : (Number.isFinite(Number(body.desired_salary_min)) ? Math.max(0, Number(body.desired_salary_min)) : null),
+        desired_salary_max: body.desired_salary_max === "" || body.desired_salary_max == null ? null : (Number.isFinite(Number(body.desired_salary_max)) ? Math.max(0, Number(body.desired_salary_max)) : null),
+        salary_currency: cleanText(body.salary_currency, 3)?.toUpperCase() ?? null,
       };
       const { data: existing, error: findError } = await db.from("candidate_profiles").select("id").eq("user_id", user.id).maybeSingle();
       if (findError) return json({ error: "Could not load candidate profile." }, 500, origin);
@@ -471,7 +475,7 @@ Deno.serve(async (req: Request) => {
       const jobIds = (posts ?? []).map((p: {id:string}) => p.id);
       if (!jobIds.length) return json({ data: [] }, 200, origin);
       const { data, error } = await db.from("job_applications")
-        .select("id,job_id,candidate_id,resume_id,cover_letter,status,applied_at,updated_at,job_posts(title,city,country_code)")
+        .select("id,job_id,candidate_id,resume_id,cover_letter,status,applied_at,updated_at,job_posts(title,city,country_code),candidate_profiles(headline,summary,country_code,city,experience_years)")
         .in("job_id", jobIds).order("applied_at", { ascending: false });
       if (error) return json({ error: "Could not load applications." }, 500, origin);
       return json({ data: data ?? [] }, 200, origin);
