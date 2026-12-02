@@ -380,6 +380,16 @@ Deno.serve(async (req: Request) => {
       return json({ data }, 200, origin);
     }
 
+    if (req.method === "GET" && segments[0] === "resumes" && validUuid(segments[1]) && segments[2] === "download") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data: resume, error } = await db.from("resumes").select("id,title,storage_path,mime_type").eq("id", segments[1]).maybeSingle();
+      if (error || !resume) return json({ error: "Resume not found or access denied." }, 404, origin);
+      const { data: signed, error: signError } = await supabase.storage.from("aqx-jobs-resumes").createSignedUrl(String(resume.storage_path), 90);
+      if (signError || !signed?.signedUrl) return json({ error: "Could not create a secure resume link." }, 500, origin);
+      return json({ data: { id: resume.id, title: resume.title, signed_url: signed.signedUrl, expires_in: 90 } }, 200, origin);
+    }
+
     if (req.method === "GET" && path === "/resumes") {
       const { user, error: authError } = await requireUser();
       if (!user) return json({ error: authError }, 401, origin);
