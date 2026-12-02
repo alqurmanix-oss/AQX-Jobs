@@ -250,7 +250,7 @@ Deno.serve(async (req: Request) => {
       if (!user) return json({ error: authError }, 401, origin);
       const employerId = segments[1];
       const role = await employerRole(employerId, user.id);
-      if (!role) return json({ error: "You do not have access to this employer profile." }, 403, origin);
+      if (role !== "owner") return json({ error: "Only the employer owner can view verification submissions." }, 403, origin);
       const { data, error } = await db.from("employer_verification_submissions")
         .select("id,registration_country_code,registration_number,business_email,business_phone,website_domain,evidence_storage_paths,status,submitted_at,processed_at")
         .eq("employer_id", employerId).order("submitted_at", { ascending: false });
