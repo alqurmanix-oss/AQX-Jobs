@@ -216,6 +216,25 @@ Deno.serve(async (req: Request) => {
       return json({ data: result.data }, existing ? 200 : 201, origin);
     }
 
+    if (req.method === "POST" && segments[0] === "employers" && validUuid(segments[1]) && segments[2] === "verification" && segments[3] === "upload") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const employerId = segments[1];
+      const { data: owner } = await db.from("employers").select("id").eq("id", employerId).eq("owner_user_id", user.id).maybeSingle();
+      if (!owner) return json({ error: "Only the employer owner can upload verification evidence." }, 403, origin);
+      const form = await req.formData();
+      const file = form.get("file");
+      if (!(file instanceof File)) return json({ error: "A verification document is required." }, 400, origin);
+      if (file.size < 1 || file.size > 10 * 1024 * 1024) return json({ error: "Documents must be between 1 byte and 10 MiB." }, 400, origin);
+      const allowedTypes = ["application/pdf", "image/jpeg", "image/png"];
+      if (!allowedTypes.includes(file.type)) return json({ error: "Only PDF, JPG and PNG documents are accepted." }, 400, origin);
+      const safeName = file.name.normalize("NFKC").replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100) || "evidence";
+      const storagePath = employerId + "/" + user.id + "/" + crypto.randomUUID() + "-" + safeName;
+      const { error: uploadError } = await supabase.storage.from("aqx-jobs-verification").upload(storagePath, file, { contentType: file.type, upsert: false });
+      if (uploadError) return json({ error: "Could not upload verification evidence to private storage." }, 400, origin);
+      return json({ data: { storage_path: storagePath, file_name: safeName, file_size_bytes: file.size } }, 201, origin);
+    }
+
     if (req.method === "POST" && path.startsWith("/employers/") && path.endsWith("/verification")) {
       const { user, error: authError } = await requireUser();
       if (!user) return json({ error: authError }, 401, origin);
