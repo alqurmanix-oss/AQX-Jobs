@@ -61,6 +61,14 @@ Deno.serve(async (req: Request) => {
     return { user: data.user, error: null };
   }
 
+  async function employerRole(employerId: string, userId: string): Promise<string | null> {
+    const { data: owner } = await db.from("employers").select("id").eq("id", employerId).eq("owner_user_id", userId).maybeSingle();
+    if (owner) return "owner";
+    const { data: member } = await db.from("employer_members").select("member_role").eq("employer_id", employerId).eq("user_id", userId).maybeSingle();
+    return member?.member_role ?? null;
+  }
+  const canRecruit = (role: string | null) => role === "owner" || role === "admin" || role === "recruiter";
+
   try {
     if (req.method === "GET" && path === "/health") {
       const { error } = await db.from("job_categories").select("id", { head: true, count: "exact" }).eq("is_active", true);
@@ -131,9 +139,8 @@ Deno.serve(async (req: Request) => {
       const { user, error: authError } = await requireUser();
       if (!user) return json({ error: authError }, 401, origin);
       const employerId = segments[1];
-      const { data: ownerAccess } = await db.from("employers").select("id").eq("id", employerId).eq("owner_user_id", user.id).maybeSingle();
-      const { data: memberAccess } = await db.from("employer_members").select("member_role").eq("employer_id", employerId).eq("user_id", user.id).maybeSingle();
-      if (!ownerAccess && !memberAccess) return json({ error: "You do not have permission to update this employer profile." }, 403, origin);
+      const role = await employerRole(employerId, user.id);
+      if (role !== "owner") return json({ error: "Only the employer owner can edit the legal company profile." }, 403, origin);
       const body = await req.json();
       const legalName = cleanText(body.legal_name, 200);
       const displayName = cleanText(body.display_name, 160);
@@ -169,9 +176,8 @@ Deno.serve(async (req: Request) => {
       if (!user) return json({ error: authError }, 401, origin);
       const employerId = url.searchParams.get("employer_id");
       if (!validUuid(employerId)) return json({ error: "A valid employer_id is required." }, 400, origin);
-      const { data: employer } = await db.from("employers").select("id").eq("id", employerId).eq("owner_user_id", user.id).maybeSingle();
-      const { data: membership } = await db.from("employer_members").select("member_role").eq("employer_id", employerId).eq("user_id", user.id).maybeSingle();
-      if (!employer && !membership) return json({ error: "You do not have access to this employer profile." }, 403, origin);
+      const role = await employerRole(employerId, user.id);
+      if (!canRecruit(role)) return json({ error: "Your employer role does not allow access to recruitment records." }, 403, origin);
       const { data, error } = await db.from("job_posts").select("id,title,status,country_code,city,employment_type,work_mode,openings,published_at,created_at,updated_at").eq("employer_id", employerId).order("created_at", { ascending: false });
       if (error) return json({ error: "Could not load employer jobs." }, 500, origin);
       return json({ data: data ?? [] }, 200, origin);
@@ -267,9 +273,8 @@ Deno.serve(async (req: Request) => {
       const description = cleanText(body.description, 12000);
       const employerId = cleanText(body.employer_id, 36);
       if (!title || !description || !employerId) return json({ error: "employer_id, title and description are required." }, 400, origin);
-      const { data: ownerAccess } = await db.from("employers").select("id").eq("id", employerId).eq("owner_user_id", user.id).maybeSingle();
-      const { data: memberAccess } = await db.from("employer_members").select("member_role").eq("employer_id", employerId).eq("user_id", user.id).maybeSingle();
-      if (!ownerAccess && !memberAccess) return json({ error: "You do not have permission to create jobs for this employer." }, 403, origin);
+      const role = await employerRole(employerId, user.id);
+      if (!canRecruit(role)) return json({ error: "Your employer role does not allow creating jobs." }, 403, origin);
       const countryCode = validCountry(typeof body.country_code === "string" ? body.country_code.toUpperCase() : null);
       const { data, error } = await db.from("job_posts").insert({
         employer_id: employerId, created_by: user.id, category_id: body.category_id ?? null,
@@ -316,9 +321,8 @@ Deno.serve(async (req: Request) => {
       const jobId = path.split("/")[2];
       const { data: job, error: jobError } = await db.from("job_posts").select("id,employer_id,title,description,country_code").eq("id", jobId).maybeSingle();
       if (!job) return json({ error: "Job not found or access denied." }, 404, origin);
-      const { data: ownerAccess } = await db.from("employers").select("id").eq("id", job.employer_id).eq("owner_user_id", user.id).maybeSingle();
-      const { data: memberAccess } = await db.from("employer_members").select("member_role").eq("employer_id", job.employer_id).eq("user_id", user.id).maybeSingle();
-      if (!ownerAccess && !memberAccess) return json({ error: "You do not have permission to publish jobs for this employer." }, 403, origin);
+      const role = await employerRole(job.employer_id, user.id);
+      if (!canRecruit(role)) return json({ error: "Your employer role does not allow publishing jobs." }, 403, origin);
       if (jobError || !job) return json({ error: "Job not found or access denied." }, 404, origin);
       const { data: employer } = await db.from("employers").select("verification_status").eq("id", job.employer_id).maybeSingle();
       if (employer?.verification_status !== "verified") return json({ error: "Employer verification is required before publishing jobs." }, 403, origin);
@@ -416,9 +420,8 @@ Deno.serve(async (req: Request) => {
       if (!user) return json({ error: authError }, 401, origin);
       const employerId = url.searchParams.get("employer_id");
       if (!validUuid(employerId)) return json({ error: "A valid employer_id is required." }, 400, origin);
-      const { data: employer } = await db.from("employers").select("id").eq("id", employerId).eq("owner_user_id", user.id).maybeSingle();
-      const { data: membership } = await db.from("employer_members").select("member_role").eq("employer_id", employerId).eq("user_id", user.id).maybeSingle();
-      if (!employer && !membership) return json({ error: "You do not have access to this employer profile." }, 403, origin);
+      const role = await employerRole(employerId, user.id);
+      if (!canRecruit(role)) return json({ error: "Your employer role does not allow access to recruitment records." }, 403, origin);
       const { data: posts, error: postsError } = await db.from("job_posts").select("id").eq("employer_id", employerId);
       if (postsError) return json({ error: "Could not load employer jobs." }, 500, origin);
       const jobIds = (posts ?? []).map((p: {id:string}) => p.id);
@@ -440,9 +443,8 @@ Deno.serve(async (req: Request) => {
       if (!application) return json({ error: "Application not found." }, 404, origin);
       const { data: job } = await db.from("job_posts").select("employer_id").eq("id", application.job_id).maybeSingle();
       if (!job) return json({ error: "Job not found." }, 404, origin);
-      const { data: ownerAccess } = await db.from("employers").select("id").eq("id", job.employer_id).eq("owner_user_id", user.id).maybeSingle();
-      const { data: memberAccess } = await db.from("employer_members").select("member_role").eq("employer_id", job.employer_id).eq("user_id", user.id).maybeSingle();
-      if (!ownerAccess && !memberAccess) return json({ error: "You do not have permission to update this application." }, 403, origin);
+      const role = await employerRole(job.employer_id, user.id);
+      if (!canRecruit(role)) return json({ error: "Your employer role does not allow changing applicant status." }, 403, origin);
       const payload: Record<string, unknown> = { status: body.status, updated_at: new Date().toISOString() };
       if (typeof body.employer_notes === "string") payload.employer_notes = body.employer_notes.trim().slice(0, 3000);
       const { data, error } = await db.from("job_applications").update(payload).eq("id", segments[1])
