@@ -280,6 +280,43 @@ Deno.serve(async (req: Request) => {
       return json({ data }, 200, origin);
     }
 
+    if (req.method === "GET" && path === "/resumes") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data: candidate } = await db.from("candidate_profiles").select("id").eq("user_id", user.id).maybeSingle();
+      if (!candidate) return json({ data: [] }, 200, origin);
+      const { data, error } = await db.from("resumes").select("id,title,storage_path,mime_type,file_size_bytes,is_primary,created_at").eq("candidate_id", candidate.id).order("created_at", { ascending: false });
+      if (error) return json({ error: "Could not load resumes." }, 500, origin);
+      const rows = await Promise.all((data ?? []).map(async (item: Record<string, unknown>) => {
+        const { data: signed } = await supabase.storage.from("aqx-jobs-resumes").createSignedUrl(String(item.storage_path), 60);
+        return { ...item, signed_url: signed?.signedUrl ?? null };
+      }));
+      return json({ data: rows }, 200, origin);
+    }
+
+    if (req.method === "POST" && path === "/resumes/upload") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data: candidate } = await db.from("candidate_profiles").select("id").eq("user_id", user.id).maybeSingle();
+      if (!candidate) return json({ error: "Create your candidate profile before uploading a resume." }, 409, origin);
+      const form = await req.formData();
+      const file = form.get("file");
+      if (!(file instanceof File)) return json({ error: "A resume file is required." }, 400, origin);
+      if (file.size < 1 || file.size > 10 * 1024 * 1024) return json({ error: "Resume files must be between 1 byte and 10 MiB." }, 400, origin);
+      const allowedTypes = ["application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"];
+      if (!allowedTypes.includes(file.type)) return json({ error: "Only PDF, DOC and DOCX files are accepted." }, 400, origin);
+      const safeName = file.name.normalize("NFKC").replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100) || "resume";
+      const storagePath = candidate.id + "/" + user.id + "/" + crypto.randomUUID() + "-" + safeName;
+      const { error: uploadError } = await supabase.storage.from("aqx-jobs-resumes").upload(storagePath, file, { contentType: file.type, upsert: false });
+      if (uploadError) return json({ error: "Could not upload the resume to private storage." }, 400, origin);
+      const { data, error } = await db.from("resumes").insert({ candidate_id: candidate.id, title: cleanText(String(form.get("title") ?? ""), 160) ?? safeName, storage_path: storagePath, mime_type: file.type, file_size_bytes: file.size, is_primary: form.get("is_primary") === "true" }).select("id,title,mime_type,file_size_bytes,is_primary,created_at").single();
+      if (error) {
+        await supabase.storage.from("aqx-jobs-resumes").remove([storagePath]);
+        return json({ error: "The file uploaded but its resume record could not be saved." }, 400, origin);
+      }
+      return json({ data }, 201, origin);
+    }
+
     if (req.method === "POST" && path === "/resumes") {
       const { user, error: authError } = await requireUser();
       if (!user) return json({ error: authError }, 401, origin);
