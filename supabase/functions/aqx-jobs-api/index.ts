@@ -241,6 +241,19 @@ Deno.serve(async (req: Request) => {
       return json({ data: { storage_path: storagePath, file_name: safeName, file_size_bytes: file.size } }, 201, origin);
     }
 
+    if (req.method === "GET" && segments[0] === "employers" && validUuid(segments[1]) && segments[2] === "verification") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const employerId = segments[1];
+      const role = await employerRole(employerId, user.id);
+      if (!role) return json({ error: "You do not have access to this employer profile." }, 403, origin);
+      const { data, error } = await db.from("employer_verification_submissions")
+        .select("id,registration_country_code,registration_number,business_email,business_phone,website_domain,evidence_storage_paths,status,submitted_at,processed_at")
+        .eq("employer_id", employerId).order("submitted_at", { ascending: false });
+      if (error) return json({ error: "Could not load verification status." }, 500, origin);
+      return json({ data: data ?? [] }, 200, origin);
+    }
+
     if (req.method === "POST" && path.startsWith("/employers/") && path.endsWith("/verification")) {
       const { user, error: authError } = await requireUser();
       if (!user) return json({ error: authError }, 401, origin);
