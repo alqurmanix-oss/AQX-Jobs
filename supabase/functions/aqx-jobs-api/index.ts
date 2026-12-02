@@ -119,6 +119,42 @@ Deno.serve(async (req: Request) => {
       return json({ data: { ...job, visa_details: visaDetails ?? null } }, 200, origin);
     }
 
+    if (req.method === "GET" && path === "/candidate/profile") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data, error } = await db.from("candidate_profiles").select("*").eq("user_id", user.id).maybeSingle();
+      if (error) return json({ error: "Could not load candidate profile." }, 500, origin);
+      return json({ data }, 200, origin);
+    }
+
+    if (req.method === "GET" && path === "/employers/me") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const { data: memberships, error: memberError } = await db.from("employer_members").select("employer_id,member_role").eq("user_id", user.id);
+      if (memberError) return json({ error: "Could not load employer memberships." }, 500, origin);
+      const ids = [...new Set([...(memberships ?? []).map((m: {employer_id:string}) => m.employer_id)])];
+      const { data: owned, error: ownedError } = await db.from("employers").select("id,legal_name,display_name,description,website_url,industry,company_size,country_code,city,verification_status,created_at,updated_at").eq("owner_user_id", user.id);
+      if (ownedError) return json({ error: "Could not load employer profiles." }, 500, origin);
+      const allIds = [...new Set([...ids, ...(owned ?? []).map((e: {id:string}) => e.id)])];
+      if (!allIds.length) return json({ data: [] }, 200, origin);
+      const { data, error } = await db.from("employers").select("id,legal_name,display_name,description,website_url,industry,company_size,country_code,city,verification_status,created_at,updated_at").in("id", allIds).order("created_at", { ascending: false });
+      if (error) return json({ error: "Could not load employer profiles." }, 500, origin);
+      return json({ data: data ?? [] }, 200, origin);
+    }
+
+    if (req.method === "GET" && path === "/employer/jobs") {
+      const { user, error: authError } = await requireUser();
+      if (!user) return json({ error: authError }, 401, origin);
+      const employerId = url.searchParams.get("employer_id");
+      if (!validUuid(employerId)) return json({ error: "A valid employer_id is required." }, 400, origin);
+      const { data: employer } = await db.from("employers").select("id").eq("id", employerId).eq("owner_user_id", user.id).maybeSingle();
+      const { data: membership } = await db.from("employer_members").select("member_role").eq("employer_id", employerId).eq("user_id", user.id).maybeSingle();
+      if (!employer && !membership) return json({ error: "You do not have access to this employer profile." }, 403, origin);
+      const { data, error } = await db.from("job_posts").select("id,title,status,country_code,city,employment_type,work_mode,openings,published_at,created_at,updated_at").eq("employer_id", employerId).order("created_at", { ascending: false });
+      if (error) return json({ error: "Could not load employer jobs." }, 500, origin);
+      return json({ data: data ?? [] }, 200, origin);
+    }
+
     if (req.method === "POST" && path === "/employers") {
       const { user, error: authError } = await requireUser();
       if (!user) return json({ error: authError }, 401, origin);
@@ -295,6 +331,9 @@ Deno.serve(async (req: Request) => {
       if (!user) return json({ error: authError }, 401, origin);
       const employerId = url.searchParams.get("employer_id");
       if (!validUuid(employerId)) return json({ error: "A valid employer_id is required." }, 400, origin);
+      const { data: employer } = await db.from("employers").select("id").eq("id", employerId).eq("owner_user_id", user.id).maybeSingle();
+      const { data: membership } = await db.from("employer_members").select("member_role").eq("employer_id", employerId).eq("user_id", user.id).maybeSingle();
+      if (!employer && !membership) return json({ error: "You do not have access to this employer profile." }, 403, origin);
       const { data: posts, error: postsError } = await db.from("job_posts").select("id").eq("employer_id", employerId);
       if (postsError) return json({ error: "Could not load employer jobs." }, 500, origin);
       const jobIds = (posts ?? []).map((p: {id:string}) => p.id);
