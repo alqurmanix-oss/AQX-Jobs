@@ -195,7 +195,7 @@ Deno.serve(async (req: Request) => {
         owner_user_id: user.id, legal_name: legalName, display_name: displayName,
         country_code: countryCode, city: cleanText(body.city, 120),
         industry: cleanText(body.industry, 120), description: cleanText(body.description, 3000),
-        website_url: cleanText(body.website_url, 500), verification_status: "unverified",
+        website_url: cleanText(body.website_url, 500), verification_status: "pending",
       }).select("id,display_name,country_code,city,verification_status,created_at").single();
       if (error) return json({ error: "Could not create employer profile.", details: error.code === "23505" ? "An employer profile may already exist." : undefined }, 400, origin);
       return json({ data }, 201, origin);
@@ -458,7 +458,7 @@ Deno.serve(async (req: Request) => {
       const jobIds = (posts ?? []).map((p: {id:string}) => p.id);
       if (!jobIds.length) return json({ data: [] }, 200, origin);
       const { data, error } = await db.from("job_applications")
-        .select("id,job_id,candidate_id,resume_id,cover_letter,status,applied_at,updated_at")
+        .select("id,job_id,candidate_id,resume_id,cover_letter,status,applied_at,updated_at,job_posts(title,city,country_code)")
         .in("job_id", jobIds).order("applied_at", { ascending: false });
       if (error) return json({ error: "Could not load applications." }, 500, origin);
       return json({ data: data ?? [] }, 200, origin);
